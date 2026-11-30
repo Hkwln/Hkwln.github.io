@@ -17,7 +17,7 @@ There is also someone who did a video about doing this: [^1]
 Soldering:
 
 - small soldering tip,
-- copper wire
+- 0.1 mm copper wire
 
 Linux
 
@@ -63,13 +63,19 @@ Following way is flashing via stm32 bootloader with a Linux laptop.
 
 - Download a zorro build .bin(e.g from EdgeTx buddy)
 - Install dfu-util on your Linux system
+  e.g for me it was:
+
+  ```bash
+  doas pacman -S dfu-util
+  ```
+
 - Leave the rm pocket turned off and connect it via data cable with laptop
 - The rm pocket should offer its stm32 bootloader
 
 E.g it should look like this:
 
 ```bash
-> dfu-util -l                                                                                                                                16:32:46
+> doas dfu-util -l
 dfu-util 0.11
 
 Copyright 2005-2009 Weston Schmidt, Harald Welte and OpenMoko Inc.
@@ -87,13 +93,13 @@ Found DFU: \[0483:df11\] ver=2200, devnum=72, cfg=1, intf=0, path="1-3", alt=0, 
 - you backup your system:
 
 ```bash
- sudo dfu-util -a 0 -d 0483:df11 -U pocket_backup.bin
+ doas dfu-util -a 0 -d 0483:df11 -U pocket_backup.bin
 ```
 
 - you flash e.g with following command:
 
 ```bash
-sudo dfu-util -a 0 -d 0483:df11 --dfuse-address 0x08000000:leave -D v2.12.5-zorro.bin
+doas dfu-util -a 0 -d 0483:df11 --dfuse-address 0x08000000:leave -D v2.12.5-zorro.bin
 ```
 
 - wait until the command has finished and the stm32 of the rm pocket has restarted
