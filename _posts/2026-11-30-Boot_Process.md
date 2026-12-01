@@ -71,20 +71,28 @@ which is proprietary and immutable. It load's the Bootblock into the SRAM.
 This whole process is called the SEC(Security Phase):
 // TODO:
 
-|  process  |      what it does       |
-| :-------: | :---------------------: |
-| Bootblock |      cache as ram       |
-| verstage  |        optional         |
-| romstage  |        init DRAM        |
-|  postcar  | tears down cache as ram |
-| ramstafe  |          main           |
+|  process  |                         what it does                          |
+| :-------: | :-----------------------------------------------------------: |
+| Bootblock |             cache as ram(CAR): set stack pointer,             |
+|           |                     clear memory for BSS                      |
+| verstage  | root-of-trust verifications, optional, (e.g not on my system) |
+| romstage  |              Train memory controller, init DRAM,              |
+|           |                    load following in DRAM                     |
+|  postcar  |         tears down CAR, loads the ramstage from DRAM          |
+| ramstage  |                             main:                             |
+|           |        pci device init, on-chip device init, tpm init,        |
+|           |               graphics init(optional), cpu init               |
+
+### x86-specific in ramstage
+
+- setting up SMM
+- building ACPI table and other handoff tables
 
 ##### Test-it
 
 You can see which stages are happening via the
-coreboot-utils, you can do a lot with does coreboot-utils,
-you can experiment and see all those bootstages and how long
-it takes to get to the payload jump, for me it is 1.34s :).
+coreboot-utils. Experiment, you can see all those bootstages,
+e.g how long it takes to the payload jump, for me it is 1.34s :).
 
 ```bash
 > doas cbmem -l
@@ -113,8 +121,52 @@ CBMEM table of contents:
 20. ACPI GNVS             474e5653  7affe640  00000030
 21. POWER STATE           50535454  7affe780  00000040
 22. FSP RUNTIME           52505346  7affebe0  00000004
+# try e.g cbmem -t etc.
 ```
 
-After that the UEFi gets initialized.
+After that the ramstage hands control to the payload.
+The Driver Execution Environment (DXE) inside the payload in coreboot the DXE IPL
+acts as a PEI-to-DXE handoff component. It Also initializes UEFI SMM/MM components.
 
-## Boot prosess 2 - Kernel start
+### arm/risc-V-specific
+
+In The DXE the compiled device tree blobs .dtb are getting loaded.
+They are comparable to the ACPI table in x86, but the device tree source .dts
+get pre compiled before from a device tree compiler.
+
+## Boot process 2 - Kernel start
+
+The Boot Device Selection (BDS) chooses what to boot.
+
+```bash
+> doas efibootmgr
+BootCurrent: 0004 # you can see I boot the Artix UKI HD
+Timeout: 1 seconds
+BootOrder: 0004,0001,0002,0000
+Boot0000* Enter Setup FvVol(8063c21a-8e58-4576-95ce-089e87975d23)/FvFile(462caa21-7614-4503-836e-8ab6f4662331)
+Boot0001* Internal eMMC PciRoot(0x0)/Pci(0x1c,0x0)/eMMC(0)/Ctrl(0x0){auto_created_boot_option}
+Boot0002* UEFI Shell FvVol(8063c21a-8e58-4576-95ce-089e87975d23)/FvFile(7c04a583-9e3e-4f1c-ad65-e05268d0b4d1)
+Boot0004* Artix UKI HD(1,GPT,9107c7a1-e65e-43ab-b296-c2d537d0cce6,0x800,0x1dd000)/\EFI\Linux\arch-linux.efi
+Boot0005* BOOTX64.EFI PciRoot(0x0)/Pci(0x15,0x0)/USB(2,0)/HD(2,MBR,0xcca90ca9,0x1df0000,0x10000)/\EFI\BOOT\BOOTX64.EFI
+Boot0006* BOOTX64.EFI PciRoot(0x0)/Pci(0x15,0x0)/USB(2,0)/HD(2,MBR,0xcca90ca9,0x1df0000,0x10000)/\EFI\BOOT\BOOTX64.EFI
+
+```
+
+It gives control to grub or systemd boot or the
+unified kernel image (UKI).
+For simplicity we only explain UKI, but has basically the same components.
+
+### UKI
+
+#### What is all in the UKI?
+
+EFI boot stub; Linux kernel; initrd; kernel command line arguments;
+os-release data; spash image; device tree
+
+##### The once you definetly need for booting from a uki are
+
+- Kernel (.linux)
+- Initrd (.initrd)
+- Kernel command line (.cmdline) tells which is the root file system
+  (root=UUID= ....) (is not necesarry if you use systemd's initrd)
+- EFI boot stub: Wraps the sections into a UEFI executable
