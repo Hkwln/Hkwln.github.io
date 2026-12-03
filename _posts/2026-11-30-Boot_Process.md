@@ -136,7 +136,8 @@ get pre compiled before from a device tree compiler.
 
 ## Boot process 2 - Kernel start
 
-The Boot Device Selection (BDS) chooses what to boot.
+The Boot Device Selection (BDS) reads the bootorder (NVRAM variable) and
+loads the UKI PE to the ESP.
 
 ```bash
 > doas efibootmgr
@@ -154,11 +155,12 @@ Boot0006* BOOTX64.EFI PciRoot(0x0)/Pci(0x15,0x0)/USB(2,0)/HD(2,MBR,0xcca90ca9,0x
 
 It gives control to grub or systemd boot or the
 unified kernel image (UKI).
-For simplicity we only explain UKI, but has basically the same components.
 
 ### UKI
 
 #### What is all in the UKI?
+
+PE image - firmware can execute it directly
 
 EFI boot stub; Linux kernel; initrd; kernel command line arguments;
 os-release data; spash image; device tree
@@ -167,6 +169,67 @@ os-release data; spash image; device tree
 
 - Kernel (.linux)
 - Initrd (.initrd)
+  required for things like LUKS and RAID encryption, as well as for flexibility
 - Kernel command line (.cmdline) tells which is the root file system
   (root=UUID= ....) (is not necesarry if you use systemd's initrd)
 - EFI boot stub: Wraps the sections into a UEFI executable
+
+### Kernel initialization steps
+
+---
+
+#### vmlinuz
+
+It is the .linux section in the UKI, entry point drivers/firmware/efi/libstub
+bzimage, valid PE/COFF file
+
+- setup Header
+  ↳(in arch/x86/boot)
+- setup code
+- compressed payload,decompressor vmlinux elf image
+  ↳(arch/x86/compressed)
+
+---
+
+|  #  |                      what happens                      | who runs it  |
+| :-: | :----------------------------------------------------: | :----------- |
+|  1  |      startImage(), UKI's embedded EFI stub starts      | EFI stub     |
+|  2  |        stub reads .cmdline(+ addons), measures         | EFI stub     |
+|     |         uki-parts in tpm pcr 11, loads .initrd         |              |
+|  3  |         The stub calls GetMemoryMap() and then         | libstub      |
+|     |                ExitBootServices() Stub                 |              |
+|  4  |        Control enters the compressed kernel in         | kernel       |
+|     |          arch/x86/boot/compressed/head_64.S,           | decompressor |
+|     |               which decompresses vmlinux               |              |
+|  5  |            Execution jumps to startup_64 in            | Kernel       |
+|     |    arch/x86/kernel/head_64.S, x86_64_start_kernel()    |              |
+|     | and start_kernel() in init/main.c: MMU, SMP, ACPI, PCI |              |
+|  6  |  Early init sets up SetVirtualAddressMap() so runtime  | Kernel       |
+|     |  services work and unpacks the initramfs into rootfs   |              |
+|  7  | The kernel exec's /init from the initramfs, it mounts  | initramfs    |
+|     |      the real root and switches into it Initramfs      | -Init        |
+|  8  | /sbin/init (runit) as PID 1 starts from the real root  | init manager |
+
+```bash
+> doas tpm2_pcrread 11
+# at stage 4 you can run dmesg to see the stages
+```
+
+As soon as the kernel starts, jmp transfer control.
+A runtime service for the UEFI stays on /sys/firmware/efi/
+You can change or inspect NVRAM variables:
+
+```bash
+> efivar --list
+8be4df61-93ca-11d2-aa0d-00e098032b8c-BootOrder
+eb704011-1402-11d3-8e77-00a0c969723b-MTC
+8be4df61-93ca-11d2-aa0d-00e098032b8c-Boot0005
+8be4df61-93ca-11d2-aa0d-00e098032b8c-Boot0006
+8be4df61-93ca-11d2-aa0d-00e098032b8c-Timeout
+8be4df61-93ca-11d2-aa0d-00e098032b8c-Boot0001
+.
+.
+.
+```
+
+And we are done :)
