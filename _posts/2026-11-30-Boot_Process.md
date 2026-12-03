@@ -1,6 +1,6 @@
 ---
 layout: post
-title: "Boot Process: From the start Button the Desktop Environment"
+title: "Boot Process: From the start Button to the Init-Manager"
 date: 2026-11-30
 categories: Low-Level
 ---
@@ -8,8 +8,7 @@ categories: Low-Level
 ##### Disclaimer
 
 This mainly focused on how Linux boots, with open source software as far as possible.
-It mainly focuses on x86_64, with small additions what differs on arm.
-As far as I am aware the boot process is really similar between these two.
+It mainly focuses on x86_64, with small( not all) additions what differs on arm.
 
 My naming convention is the same as on my system, coreboot's :
 Power-on → CPU reset vector → coreboot bootblock → optional verstage
@@ -22,24 +21,28 @@ ROM code → SPL → TPL → kernel
 
 You need some basic understanding of Linux.
 Best case: You have some kind of coreboot distribution
-installed (libreboot, Mrchrombox, Heads, Skulls, Dasharo) .
+installed (libreboot, MrChromebox, Heads, Skulls, Dasharo) .
 
 It is beneficial if you have a Linux device on hand,
 so you could theoretically lookup what happens on your device.
 I personally have tested it on a Chromebook with coreboot;
 using the Tianocore Edk2 payload, UKI and Artix Linux.
 
-## Boot Process 0.5 - ROM code
+## Boot Process 0.5
 
 When the power button is pressed, the system’s power circuitry brings
 the hardware up. The CPU starts at its reset vector
 and follows the platform’s boot process. On many PC's,
-firmware is stored in a SPI NOR flash chip. This chip contains the ROM code,
-the UEFi-Firmware and persistent UEFI variables called NVRAM.
+firmware is stored in a SPI NOR flash chip.
+x86: Reset-vector (0xFFFFFFF0)points to the memory mapped SPI-Flash,
+there the firmware image is stored(you also can call it rom code casually).
+There the first instruction is usually a tiny jump in the rest of the firmware
+Arm: SoC-Boot-ROM loads SPL in SRAMT
+The UEFi-Firmware and persistent UEFI variables called NVRAM.
 The firmware initializes hardware and selects a bootloader or OS loader,
 which then loads the kernel.
 
-##### Test-it
+---
 
 After Linux has booted, its MTD(memory technology device) may expose
 supported raw flash devices or partitions under /dev/mtdX.
@@ -63,13 +66,12 @@ Bad blocks are allowed:         false
 Device is writable:             true
 ```
 
-The first code which start's is the ROM code (also called BOOT ROM),
-which is proprietary and immutable. It load's the Bootblock into the SRAM.
+---
+
+The first code which starts is the ROM code (also called BOOT ROM),
+which is proprietary and immutable. It loads the Bootblock into the SRAM.
 
 ## Boot Process 1 - UEFI
-
-This whole process is called the SEC(Security Phase):
-// TODO:
 
 |  process  |                         what it does                          |
 | :-------: | :-----------------------------------------------------------: |
@@ -88,7 +90,7 @@ This whole process is called the SEC(Security Phase):
 - setting up SMM
 - building ACPI table and other handoff tables
 
-##### Test-it
+---
 
 You can see which stages are happening via the
 coreboot-utils. Experiment, you can see all those bootstages,
@@ -124,11 +126,13 @@ CBMEM table of contents:
 # try e.g cbmem -t etc.
 ```
 
+---
+
 After that the ramstage hands control to the payload.
 The Driver Execution Environment (DXE) inside the payload in coreboot the DXE IPL
 acts as a PEI-to-DXE handoff component. It Also initializes UEFI SMM/MM components.
 
-### arm/risc-V-specific
+### arm/Risc-V-specific
 
 In The DXE the compiled device tree blobs .dtb are getting loaded.
 They are comparable to the ACPI table in x86, but the device tree source .dts
@@ -137,7 +141,7 @@ get pre compiled before from a device tree compiler.
 ## Boot process 2 - Kernel start
 
 The Boot Device Selection (BDS) reads the bootorder (NVRAM variable) and
-loads the UKI PE to the ESP.
+loads UKI PE into ram from the ESP.
 
 ```bash
 > doas efibootmgr
@@ -153,41 +157,38 @@ Boot0006* BOOTX64.EFI PciRoot(0x0)/Pci(0x15,0x0)/USB(2,0)/HD(2,MBR,0xcca90ca9,0x
 
 ```
 
-It gives control to grub or systemd boot or the
-unified kernel image (UKI).
+It then gives control to unified kernel image (UKI).
+
+---
 
 ### UKI
 
-#### What is all in the UKI?
+It is a PE image - firmware can execute it directly.
 
-PE image - firmware can execute it directly
-
+Consists of:
 EFI boot stub; Linux kernel; initrd; kernel command line arguments;
-os-release data; spash image; device tree
+os-release data; spash image; device tree(.dtb)
 
-##### The once you definetly need for booting from a uki are
+#### definitely needed for booting from a UKI
 
 - Kernel (.linux)
 - Initrd (.initrd)
   required for things like LUKS and RAID encryption, as well as for flexibility
 - Kernel command line (.cmdline) tells which is the root file system
-  (root=UUID= ....) (is not necesarry if you use systemd's initrd)
-- EFI boot stub: Wraps the sections into a UEFI executable
+  (root=UUID= ....) ( could be optional systemd's initrd)
+- EFI boot stub: appends the sections into a UEFI executable
 
-### Kernel initialization steps
+#### .linux section explained
 
----
-
-#### vmlinuz
-
-It is the .linux section in the UKI, entry point drivers/firmware/efi/libstub
-bzimage, valid PE/COFF file
+Else known as vmlinux, it is a bzimage, which is a compressed
+kernel image with additional setup code, its entry point is
+drivers/firmware/efi/libstub, and it is a valid PE/COFF file
 
 - setup Header
   ↳(in arch/x86/boot)
 - setup code
-- compressed payload,decompressor vmlinux elf image
-  ↳(arch/x86/compressed)
+- compressed payload,decompressor vmlinux (unpacked ELF)
+  ↳(arch/x86/boot/compressed)
 
 ---
 
@@ -196,27 +197,30 @@ bzimage, valid PE/COFF file
 |  1  |      startImage(), UKI's embedded EFI stub starts      | EFI stub     |
 |  2  |        stub reads .cmdline(+ addons), measures         | EFI stub     |
 |     |         uki-parts in tpm pcr 11, loads .initrd         |              |
-|  3  |         The stub calls GetMemoryMap() and then         | libstub      |
-|     |                ExitBootServices() Stub                 |              |
+|  3  |           The stub builds boot_params, calls           | libstub      |
+|     |    GetMemoryMap() and then ExitBootServices() Stub     |              |
 |  4  |        Control enters the compressed kernel in         | kernel       |
 |     |          arch/x86/boot/compressed/head_64.S,           | decompressor |
 |     |               which decompresses vmlinux               |              |
 |  5  |            Execution jumps to startup_64 in            | Kernel       |
 |     |    arch/x86/kernel/head_64.S, x86_64_start_kernel()    |              |
 |     | and start_kernel() in init/main.c: MMU, SMP, ACPI, PCI |              |
-|  6  |  Early init sets up SetVirtualAddressMap() so runtime  | Kernel       |
-|     |  services work and unpacks the initramfs into rootfs   |              |
+|  6  |         rest_init() → kernel_init(): initcalls         | Kernel       |
+|     |  populate_rootfs() unpacks the initramfs into rootfs   |              |
 |  7  | The kernel exec's /init from the initramfs, it mounts  | initramfs    |
 |     |      the real root and switches into it Initramfs      | -Init        |
 |  8  | /sbin/init (runit) as PID 1 starts from the real root  | init manager |
 
 ```bash
+# TODO: add context
 > doas tpm2_pcrread 11
-# at stage 4 you can run dmesg to see the stages
 ```
 
-As soon as the kernel starts, jmp transfer control.
-A runtime service for the UEFI stays on /sys/firmware/efi/
+Once The Kernel takes over(stage 4), you can run dmesg to inspect.
+
+jmp transfer control.
+UEFI runtime service survives ExitBootServices(), it
+stays on /sys/firmware/efi/ or efivarfs
 You can change or inspect NVRAM variables:
 
 ```bash
